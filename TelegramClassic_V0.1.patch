@@ -1,0 +1,346 @@
+diff --git a/submodules/TabBarUI/Sources/TabBarContollerNode.swift b/submodules/TabBarUI/Sources/TabBarContollerNode.swift
+index 128c538e2a..6186741cce 100644
+--- a/submodules/TabBarUI/Sources/TabBarContollerNode.swift
++++ b/submodules/TabBarUI/Sources/TabBarContollerNode.swift
+@@ -61,6 +61,10 @@ final class TabBarControllerNode: ASDisplayNode {
+     private let contextAction: (Int, ContextExtractedContentContainingView, ContextGesture) -> Void
+     
+     private let tabBarView = ComponentView<Empty>()
++    // Telegram Classic: initial prototype, fixed at classic for testing.
++    private let classicTabBarEnabled = true
++    private let legacyTabBarNode: TabBarNode
++    private var legacyToolbarNode: ToolbarNode?
+     
+     private let disabledOverlayNode: ASDisplayNode
+     private var toolbar: ComponentView<Empty>?
+@@ -126,6 +130,9 @@ final class TabBarControllerNode: ASDisplayNode {
+     }
+ 
+     var currentSearchNode: ASDisplayNode? {
++        if self.classicTabBarEnabled {
++            return nil
++        }
+         if let tabBarComponentView = self.tabBarView.view as? TabBarComponent.View {
+             return tabBarComponentView.currentSearchNode
+         }
+@@ -139,6 +146,7 @@ final class TabBarControllerNode: ASDisplayNode {
+         self.itemHasDoubleTapAction = itemHasDoubleTapAction
+         self.itemDoubleTapped = itemDoubleTapped
+         self.contextAction = contextAction
++        self.legacyTabBarNode = TabBarNode(theme: theme, itemSelected: itemSelected, contextAction: contextAction, swipeAction: swipeAction)
+         self.disabledOverlayNode = ASDisplayNode()
+         self.disabledOverlayNode.backgroundColor = theme.rootController.tabBar.backgroundColor.withAlphaComponent(0.5)
+         self.disabledOverlayNode.alpha = 0.0
+@@ -167,8 +175,8 @@ final class TabBarControllerNode: ASDisplayNode {
+         
+         self.backgroundColor = theme.list.plainBackgroundColor
+         
+-        //self.addSubnode(self.tabBarNode)
+-        //self.addSubnode(self.disabledOverlayNode)
++        self.addSubnode(self.legacyTabBarNode)
++        self.addSubnode(self.disabledOverlayNode)
+     }
+     
+     override func didLoad() {
+@@ -188,6 +196,7 @@ final class TabBarControllerNode: ASDisplayNode {
+         self.backgroundColor = theme.list.plainBackgroundColor
+         
+         self.disabledOverlayNode.backgroundColor = theme.rootController.tabBar.backgroundColor.withAlphaComponent(0.5)
++        self.legacyTabBarNode.updateTheme(theme)
+         self.requestUpdate()
+     }
+     
+@@ -206,6 +215,9 @@ final class TabBarControllerNode: ASDisplayNode {
+     /// Where the bar goes in `layout` when it is vertical, nil for the horizontal bar. Every path that lays
+     /// out a tab asks this, so they agree on whether the bar's inset applies.
+     func sidePlacement(for layout: ContainerViewLayout) -> TabBarSidePlacement? {
++        if self.classicTabBarEnabled {
++            return nil
++        }
+         return tabBarSidePlacement(layout: layout, itemCount: self.tabBarItems.count)
+     }
+     
+@@ -230,6 +242,47 @@ final class TabBarControllerNode: ASDisplayNode {
+     }
+     
+     private func updateImpl(params: Params, transition: ContainedViewLayoutTransition) -> CGFloat? {
++        if self.classicTabBarEnabled {
++            self.tabBarView.view?.isHidden = true
++            self.legacyTabBarNode.isHidden = false
++            self.legacyTabBarNode.view.accessibilityElementsHidden = params.isTabBarHidden || params.toolbar != nil
++            self.isChangingSelectedIndex = false
++            var options: ContainerViewLayoutInsetOptions = []
++            if params.layout.metrics.widthClass == .regular {
++                options.insert(.input)
++            }
++            let bottomInset = params.layout.insets(options: options).bottom
++            let height: CGFloat = (!params.layout.safeInsets.left.isZero ? 34.0 : 49.0) + bottomInset
++            let visibleHeight = params.isTabBarHidden ? 0.0 : height
++            let frame = CGRect(x: 0.0, y: params.layout.size.height - visibleHeight, width: params.layout.size.width, height: height)
++            transition.updateFrame(node: self.legacyTabBarNode, frame: frame)
++            self.legacyTabBarNode.updateLayout(size: frame.size, leftInset: params.layout.safeInsets.left, rightInset: params.layout.safeInsets.right, additionalSideInsets: params.layout.additionalInsets, bottomInset: bottomInset, transition: transition)
++            transition.updateFrame(node: self.disabledOverlayNode, frame: frame)
++            if let data = params.toolbar {
++                let theme = ToolbarTheme(
++                    barBackgroundColor: self.theme.rootController.tabBar.backgroundColor,
++                    barSeparatorColor: self.theme.rootController.tabBar.separatorColor,
++                    barTextColor: self.theme.rootController.tabBar.textColor,
++                    barSelectedTextColor: self.theme.rootController.tabBar.selectedTextColor
++                )
++                let node: ToolbarNode
++                if let current = self.legacyToolbarNode {
++                    node = current
++                    node.updateTheme(theme)
++                } else {
++                    node = ToolbarNode(theme: theme, displaySeparator: true, left: { [weak self] in self?.toolbarActionSelected(.left) }, right: { [weak self] in self?.toolbarActionSelected(.right) }, middle: { [weak self] in self?.toolbarActionSelected(.middle) })
++                    self.legacyToolbarNode = node
++                    self.addSubnode(node)
++                }
++                transition.updateFrame(node: node, frame: frame)
++                node.updateLayout(size: frame.size, leftInset: params.layout.safeInsets.left, rightInset: params.layout.safeInsets.right, additionalSideInsets: params.layout.additionalInsets, bottomInset: bottomInset, toolbar: data, transition: transition)
++            } else if let node = self.legacyToolbarNode {
++                self.legacyToolbarNode = nil
++                node.removeFromSupernode()
++            }
++            return visibleHeight
++        }
++        self.legacyTabBarNode.isHidden = true
+         var panelsBottomInset: CGFloat = params.layout.insets(options: []).bottom
+         if params.layout.metrics.widthClass == .regular, let inputHeight = params.layout.inputHeight, inputHeight != 0.0 {
+             panelsBottomInset = inputHeight + 8.0
+@@ -507,6 +560,10 @@ final class TabBarControllerNode: ASDisplayNode {
+     }
+     
+     func frameForControllerTab(at index: Int) -> CGRect? {
++        if self.classicTabBarEnabled {
++            guard self.tabBarItems.indices.contains(index), let frame = self.legacyTabBarNode.frameForControllerTab(at: index) else { return nil }
++            return self.view.convert(frame, from: self.legacyTabBarNode.view)
++        }
+         guard let tabBarView = self.tabBarView.view as? TabBarComponent.View else {
+             return nil
+         }
+@@ -517,6 +574,9 @@ final class TabBarControllerNode: ASDisplayNode {
+     }
+     
+     func isPointInsideContentArea(point: CGPoint) -> Bool {
++        if self.classicTabBarEnabled {
++            return point.y < self.legacyTabBarNode.frame.minY
++        }
+         guard let tabBarView = self.tabBarView.view else {
+             return false
+         }
+@@ -536,11 +596,13 @@ final class TabBarControllerNode: ASDisplayNode {
+     
+     func updateTabBarItems(items: [TabBarNodeItem]) {
+         self.tabBarItems = items
++        self.legacyTabBarNode.tabBarItems = items
+         self.requestUpdate()
+     }
+     
+     func updateSelectedIndex(index: Int) {
+         self.selectedIndex = index
++        self.legacyTabBarNode.selectedIndex = index
+         self.isChangingSelectedIndex = true
+         self.requestUpdate()
+     }
+diff --git a/submodules/TabBarUI/Sources/TabBarNode.swift b/submodules/TabBarUI/Sources/TabBarNode.swift
+index 1690f1934b..0e9b48fe5d 100644
+--- a/submodules/TabBarUI/Sources/TabBarNode.swift
++++ b/submodules/TabBarUI/Sources/TabBarNode.swift
+@@ -89,8 +89,8 @@ private func tabBarItemImage(_ image: UIImage?, title: String, backgroundColor:
+ private let badgeFont = Font.regular(13.0)
+ 
+ private final class TabBarItemNode: ASDisplayNode {
+-    let extractedContainerNode: ContextExtractedContentContainingNode
+-    let containerNode: ContextControllerSourceNode
++    let extractedContainerView: ContextExtractedContentContainingView
++    let containerView: ContextControllerSourceView
+     let imageNode: ASImageNode
+     let animationContainerNode: ASDisplayNode
+     let animationNode: AnimatedStickerNode
+@@ -117,8 +117,8 @@ private final class TabBarItemNode: ASDisplayNode {
+     
+ 
+     override init() {
+-        self.extractedContainerNode = ContextExtractedContentContainingNode()
+-        self.containerNode = ContextControllerSourceNode()
++        self.extractedContainerView = ContextExtractedContentContainingView()
++        self.containerView = ContextControllerSourceView()
+         
+         self.ringImageNode = ASImageNode()
+         self.ringImageNode.isUserInteractionEnabled = false
+@@ -160,18 +160,17 @@ private final class TabBarItemNode: ASDisplayNode {
+         
+         self.isAccessibilityElement = true
+         
+-        self.extractedContainerNode.contentNode.addSubnode(self.ringImageNode)
+-        self.extractedContainerNode.contentNode.addSubnode(self.textImageNode)
+-        self.extractedContainerNode.contentNode.addSubnode(self.imageNode)
+-        self.extractedContainerNode.contentNode.addSubnode(self.animationContainerNode)
+         self.animationContainerNode.addSubnode(self.animationNode)
+-        self.extractedContainerNode.contentNode.addSubnode(self.contextTextImageNode)
+-        self.extractedContainerNode.contentNode.addSubnode(self.contextImageNode)
+-        self.containerNode.addSubnode(self.extractedContainerNode)
+-        self.containerNode.targetNodeForActivationProgress = self.extractedContainerNode.contentNode
+-        self.addSubnode(self.containerNode)
+-        
+-        self.extractedContainerNode.willUpdateIsExtractedToContextPreview = { [weak self] isExtracted, transition in
++        self.extractedContainerView.contentView.addSubview(self.ringImageNode.view)
++        self.extractedContainerView.contentView.addSubview(self.textImageNode.view)
++        self.extractedContainerView.contentView.addSubview(self.imageNode.view)
++        self.extractedContainerView.contentView.addSubview(self.animationContainerNode.view)
++        self.extractedContainerView.contentView.addSubview(self.contextTextImageNode.view)
++        self.extractedContainerView.contentView.addSubview(self.contextImageNode.view)
++        self.containerView.addSubview(self.extractedContainerView)
++        self.containerView.targetViewForActivationProgress = self.extractedContainerView.contentView
++
++        self.extractedContainerView.willUpdateIsExtractedToContextPreview = { [weak self] isExtracted, transition in
+             guard let strongSelf = self else {
+                 return
+             }
+@@ -187,12 +186,13 @@ private final class TabBarItemNode: ASDisplayNode {
+     override func didLoad() {
+         super.didLoad()
+         
++        self.view.addSubview(self.containerView)
+         self.pointerInteraction = PointerInteraction(node: self, style: .rectangle(CGSize(width: 90.0, height: 50.0)))
+     }
+     
+     @objc private func swipeGesture(_ gesture: UISwipeGestureRecognizer) {
+         if case .ended = gesture.state {
+-            self.containerNode.cancelGesture()
++            self.containerView.cancelGesture()
+             
+             switch gesture.direction {
+             case .left:
+@@ -228,7 +228,7 @@ private final class TabBarNodeContainer {
+     var selectedImageValue: UIImage?
+     var appliedSelectedImageValue: UIImage?
+     
+-    init(item: TabBarNodeItem, imageNode: TabBarItemNode, updateBadge: @escaping (String) -> Void, updateTitle: @escaping (String, Bool) -> Void, updateImage: @escaping (UIImage?) -> Void, updateSelectedImage: @escaping (UIImage?) -> Void, contextAction: @escaping (ContextExtractedContentContainingNode, ContextGesture) -> Void, swipeAction: @escaping (TabBarItemSwipeDirection) -> Void) {
++    init(item: TabBarNodeItem, imageNode: TabBarItemNode, updateBadge: @escaping (String) -> Void, updateTitle: @escaping (String, Bool) -> Void, updateImage: @escaping (UIImage?) -> Void, updateSelectedImage: @escaping (UIImage?) -> Void, contextAction: @escaping (ContextExtractedContentContainingView, ContextGesture) -> Void, swipeAction: @escaping (TabBarItemSwipeDirection) -> Void) {
+         self.item = item.item
+         
+         self.imageNode = imageNode
+@@ -274,11 +274,11 @@ private final class TabBarNodeContainer {
+             updateSelectedImage(value)
+         }
+         
+-        imageNode.containerNode.activated = { [weak self] gesture, _ in
++        imageNode.containerView.activated = { [weak self] gesture, _ in
+             guard let strongSelf = self else {
+                 return
+             }
+-            contextAction(strongSelf.imageNode.extractedContainerNode, gesture)
++            contextAction(strongSelf.imageNode.extractedContainerView, gesture)
+         }
+         imageNode.swiped = { [weak imageNode] direction in
+             guard let imageNode = imageNode, imageNode.isSelected else {
+@@ -286,9 +286,9 @@ private final class TabBarNodeContainer {
+             }
+             swipeAction(direction)
+         }
+-        imageNode.containerNode.isGestureEnabled = item.contextActionType != .none
++        imageNode.containerView.isGestureEnabled = item.contextActionType != .none
+         let contextActionType = item.contextActionType
+-        imageNode.containerNode.shouldBegin = { [weak imageNode] _ in
++        imageNode.containerView.shouldBegin = { [weak imageNode] _ in
+             switch contextActionType {
+             case .none:
+                 return false
+@@ -342,7 +342,7 @@ class TabBarNode: ASDisplayNode, ASGestureRecognizerDelegate {
+     }
+     
+     private let itemSelected: (Int, Bool, [ASDisplayNode]) -> Void
+-    private let contextAction: (Int, ContextExtractedContentContainingNode, ContextGesture) -> Void
++    private let contextAction: (Int, ContextExtractedContentContainingView, ContextGesture) -> Void
+     private let swipeAction: (Int, TabBarItemSwipeDirection) -> Void
+     
+     private var theme: PresentationTheme
+@@ -353,18 +353,22 @@ class TabBarNode: ASDisplayNode, ASGestureRecognizerDelegate {
+     private var badgeImage: UIImage
+ 
+     let backgroundNode: NavigationBackgroundNode
++    private let separatorNode: ASDisplayNode
+     private var tabBarNodeContainers: [TabBarNodeContainer] = []
+     
+     private var tapRecognizer: TapLongTapOrDoubleTapGestureRecognizer?
+     
+ 
+-    init(theme: PresentationTheme, itemSelected: @escaping (Int, Bool, [ASDisplayNode]) -> Void, contextAction: @escaping (Int, ContextExtractedContentContainingNode, ContextGesture) -> Void, swipeAction: @escaping (Int, TabBarItemSwipeDirection) -> Void) {
++    init(theme: PresentationTheme, itemSelected: @escaping (Int, Bool, [ASDisplayNode]) -> Void, contextAction: @escaping (Int, ContextExtractedContentContainingView, ContextGesture) -> Void, swipeAction: @escaping (Int, TabBarItemSwipeDirection) -> Void) {
+         self.itemSelected = itemSelected
+         self.contextAction = contextAction
+         self.swipeAction = swipeAction
+         self.theme = theme
+ 
+         self.backgroundNode = NavigationBackgroundNode(color: theme.rootController.tabBar.backgroundColor)
++        self.separatorNode = ASDisplayNode()
++        self.separatorNode.backgroundColor = theme.rootController.tabBar.separatorColor
++        self.separatorNode.isLayerBacked = true
+         
+         self.badgeImage = generateStretchableFilledCircleImage(diameter: 18.0, color: theme.rootController.tabBar.badgeBackgroundColor, strokeColor: theme.rootController.tabBar.badgeStrokeColor, strokeWidth: 1.0, backgroundColor: nil)!
+         
+@@ -379,6 +383,7 @@ class TabBarNode: ASDisplayNode, ASGestureRecognizerDelegate {
+         self.isExclusiveTouch = true
+ 
+         self.addSubnode(self.backgroundNode)
++        self.addSubnode(self.separatorNode)
+     }
+     
+     override func didLoad() {
+@@ -418,6 +423,7 @@ class TabBarNode: ASDisplayNode, ASGestureRecognizerDelegate {
+             self.theme = theme
+             
+             self.backgroundNode.updateColor(color: theme.rootController.tabBar.backgroundColor, transition: .immediate)
++            self.separatorNode.backgroundColor = theme.rootController.tabBar.separatorColor
+             
+             self.badgeImage = generateStretchableFilledCircleImage(diameter: 18.0, color: theme.rootController.tabBar.badgeBackgroundColor, strokeColor: theme.rootController.tabBar.badgeStrokeColor, strokeWidth: 1.0, backgroundColor: nil)!
+             for container in self.tabBarNodeContainers {
+@@ -530,7 +536,7 @@ class TabBarNode: ASDisplayNode, ASGestureRecognizerDelegate {
+                 node.isSelected = false
+             }
+             container.badgeBackgroundNode.image = self.badgeImage
+-            node.extractedContainerNode.contentNode.addSubnode(container.badgeContainerNode)
++            node.extractedContainerView.contentView.addSubview(container.badgeContainerNode.view)
+             tabBarNodeContainers.append(container)
+             self.addSubnode(node)
+         }
+@@ -661,6 +667,7 @@ class TabBarNode: ASDisplayNode, ASGestureRecognizerDelegate {
+ 
+         transition.updateFrame(node: self.backgroundNode, frame: CGRect(origin: CGPoint(), size: size))
+         self.backgroundNode.update(size: size, transition: transition)
++        transition.updateFrame(node: self.separatorNode, frame: CGRect(x: 0.0, y: 0.0, width: size.width, height: separatorHeight))
+         
+         let horizontal = !leftInset.isZero
+         if self.horizontal != horizontal {
+@@ -708,12 +715,11 @@ class TabBarNode: ASDisplayNode, ASGestureRecognizerDelegate {
+                 let horizontalHitTestInset = distanceBetweenNodes / 2.0 - nodeSize.width / 2.0
+                 let nodeFrame = CGRect(origin: CGPoint(x: originX, y: 3.0), size: nodeSize)
+                 transition.updateFrame(node: node, frame: nodeFrame)
+-                node.extractedContainerNode.frame = CGRect(origin: CGPoint(), size: nodeFrame.size)
+-                node.extractedContainerNode.contentNode.frame = node.extractedContainerNode.bounds
+-                node.extractedContainerNode.contentRect = node.extractedContainerNode.bounds
+-                node.containerNode.frame = CGRect(origin: CGPoint(), size: nodeFrame.size)
++                node.extractedContainerView.frame = CGRect(origin: CGPoint(), size: nodeFrame.size)
++                node.extractedContainerView.contentView.frame = node.extractedContainerView.bounds
++                node.extractedContainerView.contentRect = node.extractedContainerView.bounds
++                node.containerView.frame = CGRect(origin: CGPoint(), size: nodeFrame.size)
+                 node.hitTestSlop = UIEdgeInsets(top: -3.0, left: -horizontalHitTestInset, bottom: -3.0, right: -horizontalHitTestInset)
+-                node.containerNode.hitTestSlop = UIEdgeInsets(top: -3.0, left: -horizontalHitTestInset, bottom: -3.0, right: -horizontalHitTestInset)
+                 node.accessibilityFrame = nodeFrame.insetBy(dx: -horizontalHitTestInset, dy: 0.0).offsetBy(dx: 0.0, dy: size.height - nodeSize.height - bottomInset)
+                 if node.ringColor == nil {
+                     node.imageNode.frame = CGRect(origin: CGPoint(), size: nodeFrame.size)
+diff --git a/submodules/TelegramUI/Sources/SharedAccountContext.swift b/submodules/TelegramUI/Sources/SharedAccountContext.swift
+index 6182073cca..61962b3f49 100644
+--- a/submodules/TelegramUI/Sources/SharedAccountContext.swift
++++ b/submodules/TelegramUI/Sources/SharedAccountContext.swift
+@@ -2757,7 +2757,7 @@ public final class SharedAccountContextImpl: SharedAccountContext {
+     /// first decision.
+     func latchChatListV2(appConfiguration: AppConfiguration, accountId: AccountRecordId) -> Bool {
+         return self.chatListV2Latch.decide {
+-            let debugOptOut = self.immediateExperimentalUISettings.chatListLegacy
++            let debugOptOut = true
+             let serverKillswitch = ChatListV2Switch.serverKillswitch(hasServerConfiguration: appConfiguration.data != nil, appConfigurationValue: { key in
+                 return appConfiguration.data?[key]
+             })

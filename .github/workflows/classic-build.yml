@@ -1,0 +1,57 @@
+name: Telegram Classic V0.1 Build
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: xcode-27
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Xcode environment
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
+          xcodebuild -version
+          sw_vers
+          df -h
+      - name: Fetch original Telegram 13.5
+        run: |
+          git init upstream
+          git -C upstream remote add origin https://github.com/TelegramMessenger/Telegram-iOS.git
+          git -C upstream fetch --depth 1 origin 4334a025cfdfcbf10ed5d07914797e7c19f
+          git -C upstream checkout --detach FETCH_HEAD
+      - name: Apply Classic patch
+        working-directory: upstream
+        run: |
+          git apply --check ../TelegramClassic_V0.1.patch
+          git apply ../TelegramClassic_V0.1.patch
+          git diff --check
+          git diff --stat
+      - name: Swift syntax check
+        working-directory: upstream
+        run: |
+          xcrun swiftc -frontend -parse submodules/TabBarUI/Sources/TabBarContollerNode.swift
+          xcrun swiftc -frontend -parse submodules/TabBarUI/Sources/TabBarNode.swift
+          xcrun swiftc -frontend -parse submodules/TelegramUI/Sources/SharedAccountContext.swift
+      - name: Fetch dependencies
+        working-directory: upstream
+        run: git submodule update --init --recursive --depth 1 --jobs 4
+      - name: Prepare compile-only configuration
+        working-directory: upstream
+        run: |
+          python3 - <<PY
+          import json
+          from pathlib import Path
+          p = Path("build-system/template_minimal_development_configuration.json")
+          c = json.loads(p.read_text())
+          c.update(bundle_id="org.telegramclassic.test", api_id="1", api_hash="00000000000000000000000000000000", team_id="AAAAAAAAAA")
+          Path("classic-build.json").write_text(json.dumps(c))
+          PY
+      - name: Compile classic TabBar module
+        working-directory: upstream
+        run: python3 build-system/Make/Make.py build --configurationPath=classic-build.json --xcodeManagedCodesigning --configuration=debug_sim_arm64 --buildNumber=10001 --target=//submodules/TabBarUI:TabBarUI
+      - name: Build result
+        run: echo CLASSIC TABBAR MODULE BUILD SUCCESS
