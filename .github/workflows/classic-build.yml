@@ -8,7 +8,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - name: Xcode environment
@@ -20,9 +20,13 @@ jobs:
       - name: Fetch original Telegram 13.5
         run: |
           git init upstream
-          git -C upstream remote add origin https://github.com/TelegramMessenger/Telegram-iOS.git
-          git -C upstream fetch --depth 1 origin 4334a025cfdfcbf10ed5d07914797e7c19f
+          git -C upstream remote add origin https://github.com/xxxSRxxx/Telegram-Classic.git
+          git -C upstream fetch --depth 1 origin refs/heads/upstream-13.5-clean
           git -C upstream checkout --detach FETCH_HEAD
+          git -C upstream log -1 --format=%H | grep -Fx c496cf9a382b17cf5504937f9a07c14764e65502
+          git -C upstream log -1 --format=%T | grep -Fx 6e716b5e232030beea5b516410098996d893691e
+          git -C upstream remote set-url origin https://github.com/TelegramMessenger/Telegram-iOS.git
+          echo ORIGINAL SOURCE VERIFIED
       - name: Apply Classic patch
         working-directory: upstream
         run: |
