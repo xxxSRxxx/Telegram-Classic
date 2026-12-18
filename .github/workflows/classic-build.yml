@@ -1,4 +1,4 @@
-name: Telegram Classic V0.1 Build
+name: Telegram Classic V0.6 Build
 on:
   workflow_dispatch:
 permissions:
@@ -54,8 +54,8 @@ jobs:
           c.update(bundle_id="org.telegramclassic.test", api_id="1", api_hash="00000000000000000000000000000000", team_id="AAAAAAAAAA")
           Path("classic-build.json").write_text(json.dumps(c))
           PY
-      - name: Compile classic TabBar module
+      - name: Compile classic iOS UI framework
         working-directory: upstream
-        run: python3 build-system/Make/Make.py build --configurationPath=classic-build.json --xcodeManagedCodesigning --configuration=debug_sim_arm64 --buildNumber=10001 --target=//submodules/TabBarUI:TabBarUI
+        run: python3 build-system/Make/Make.py build --configurationPath=classic-build.json --xcodeManagedCodesigning --configuration=debug_sim_arm64 --buildNumber=10001 --target=//Telegram:TelegramUIFramework
       - name: Build result
-        run: echo CLASSIC TABBAR MODULE BUILD SUCCESS
+        run: echo CLASSIC IOS UI FRAMEWORK BUILD SUCCESS
