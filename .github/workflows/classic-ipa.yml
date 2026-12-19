@@ -1,0 +1,225 @@
+name: Classic Messenger V0.7 IPA
+'on':
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  device-build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: xcode-27
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Validate secrets and tools
+        env:
+          API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          ARCHIVE_PASSWORD: ${{ secrets.CLASSIC_ARTIFACT_PASSWORD }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          api = os.environ.get("API_ID", "")
+          if not api.isascii() or not api.isdecimal() or not 1 <= int(api) <= 2147483647:
+              raise SystemExit("TELEGRAM_API_ID missing or invalid")
+          if not re.fullmatch(r"[a-fA-F0-9]{32}", os.environ.get("API_HASH", "")):
+              raise SystemExit("TELEGRAM_API_HASH missing or invalid")
+          if len(os.environ.get("ARCHIVE_PASSWORD", "")) < 20:
+              raise SystemExit("CLASSIC_ARTIFACT_PASSWORD missing or too short (20 chars minimum)")
+          print("CLASSIC SECRETS VALIDATED")
+          PY
+          if ! command -v 7zz >/dev/null && ! command -v 7z >/dev/null; then
+            brew install sevenzip
+          fi
+          echo "CLASSIC_7Z=$(command -v 7zz || command -v 7z)" >> "$GITHUB_ENV"
+          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          df -h
+      - name: Fetch verified Telegram 13.5 source
+        run: |
+          git init upstream
+          git -C upstream remote add origin https://github.com/xxxSRxxx/Telegram-Classic.git
+          git -C upstream fetch --depth 1 origin refs/heads/upstream-13.5-clean
+          git -C upstream checkout --detach FETCH_HEAD
+          git -C upstream log -1 --format=%H | grep -Fx c496cf9a382b17cf5504937f9a07c14764e65502
+          git -C upstream log -1 --format=%T | grep -Fx 6e716b5e232030beea5b516410098996d893691e
+          git -C upstream remote set-url origin https://github.com/TelegramMessenger/Telegram-iOS.git
+          echo ORIGINAL SOURCE VERIFIED
+      - name: Apply Classic patch and fetch dependencies
+        working-directory: upstream
+        run: |
+          git apply --check ../TelegramClassic_V0.1.patch
+          git apply ../TelegramClassic_V0.1.patch
+          git diff --check
+          git submodule update --init --recursive --depth 1 --jobs 4
+      - name: Prepare standalone device build
+        working-directory: upstream
+        env:
+          API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          def edit(path, old, new):
+              p = Path(path)
+              s = p.read_text()
+              if s.count(old) != 1:
+                  raise SystemExit("Unexpected source: " + path)
+              p.write_text(s.replace(old, new))
+
+          # Standalone iOS app: use only its own sandbox and private Keychain.
+          app = "submodules/TelegramUI/Sources/AppDelegate.swift"
+          edit(app,
+              "        let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)",
+              """        let maybeAppGroupUrl: URL?
+                  do {
+                      guard var dataUrl = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("ClassicData", isDirectory: true) else {
+                          throw CocoaError(.fileNoSuchFile)
+                      }
+                      try FileManager.default.createDirectory(at: dataUrl, withIntermediateDirectories: true)
+                      var values = URLResourceValues()
+                      values.isExcludedFromBackup = true
+                      try dataUrl.setResourceValues(values)
+                      maybeAppGroupUrl = dataUrl
+                  } catch {
+                      maybeAppGroupUrl = nil
+                  }""")
+          edit(app,
+              '        let baseAppBundleId = Bundle.main.bundleIdentifier!\n        let appGroupName = "group.\\(baseAppBundleId)"\n\n        let configuration = URLSessionConfiguration.background(withIdentifier: identifier)\n        configuration.sharedContainerIdentifier = appGroupName',
+              '        let configuration = URLSessionConfiguration.background(withIdentifier: identifier)')
+          # Keep passcode and biometric access controls intact, but use the
+          # already resolved app-private keychain for all standalone records.
+          edit("submodules/PasscodeCore/Sources/Passcode.swift",
+              """    public func sharedAccessGroup() throws -> String {
+                  self.mutex.lock()
+                  defer { self.mutex.unlock() }
+                  guard let configuration = self.configuration else { throw PasscodeError.unavailable }
+                  return configuration.appGroupIdentifier
+              }""",
+              """    public func sharedAccessGroup() throws -> String {
+                  return try self.privateAccessGroup()
+              }""")
+
+          # Allow packaging without provisioning; Sideloadly signs the IPA later.
+          rules = Path("build-system/bazel-rules/rules_apple/apple/internal/ios_rules.bzl")
+          s = rules.read_text()
+          a = s.index("def _ios_application_impl(ctx):")
+          b = s.index("\ndef _ios_app_clip_impl(ctx):", a)
+          body = s[a:b]
+          old = "    if platform_prerequisites.platform.is_device:\n        processor_partials.append(\n            partials.provisioning_profile_partial("
+          if body.count(old) != 1:
+              raise SystemExit("Unexpected application provisioning rule")
+          body = body.replace(old, old.replace("is_device:", "is_device and provisioning_profile:"))
+          rules.write_text(s[:a] + body + s[b:])
+
+          # Separate app identifier and visible branding; no unsupported app extensions.
+          p = Path("Telegram/BUILD")
+          s = p.read_text()
+          a = s.index('ios_application(\n    name = "Telegram",')
+          b = s.index("\nxcodeproj(", a)
+          body = s[a:b]
+          old = '    entitlements = ":TelegramEntitlements.entitlements",\n'
+          if body.count(old) != 1:
+              raise SystemExit("Unexpected main-app entitlements")
+          body = body.replace(old, "")
+          old = '    alternate_icons = [\n        ":{}".format(name) for name in alternate_icon_folders\n    ],'
+          if body.count(old) != 1:
+              raise SystemExit("Unexpected alternate icons")
+          body = body.replace(old, "    alternate_icons = [],")
+          s = s[:a] + body + s[b:]
+          old = "<key>CFBundleDisplayName</key>\n    <string>Telegram</string>"
+          if s.count(old) != 2:
+              raise SystemExit("Unexpected display names")
+          s = s.replace(old, "<key>CFBundleDisplayName</key>\n    <string>Classic</string>")
+          a = s.index('plist_fragment(\n    name = "UrlTypesInfoPlist",')
+          b = s.index("\nofficial_apple_pay_merchants", a)
+          s = s[:a] + '''plist_fragment(
+              name = "UrlTypesInfoPlist",
+              extension = "plist",
+              template = """
+              <key>CFBundleURLTypes</key>
+              <array>
+                  <dict>
+                      <key>CFBundleTypeRole</key>
+                      <string>Viewer</string>
+                      <key>CFBundleURLName</key>
+                      <string>org.classicmessenger.ios</string>
+                      <key>CFBundleURLSchemes</key>
+                      <array><string>classicmsg</string></array>
+                  </dict>
+              </array>
+              """
+          )
+          ''' + s[b:]
+          p.write_text(s)
+
+          # Original violet chat-bubble icon, rather than Telegram's logo.
+          icon = Path("Telegram/Telegram-iOS/Telegram.icon")
+          (icon / "Assets/Plane.svg").write_text('<svg width="1024px" height="1024px" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg"><path fill="#ffffff" fill-rule="evenodd" d="M288 324H736Q790 324 790 378V620Q790 674 736 674H474L330 772V674H288Q234 674 234 620V378Q234 324 288 324Z M342 434H682V462H342Z M342 520H620V548H342Z"/></svg>')
+          (icon / "Assets/Oval.svg").write_text('<svg width="1024px" height="1024px" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg"><rect fill="#000000" x="130" y="130" width="764" height="764" rx="190"/></svg>')
+          j = icon / "icon.json"
+          data = json.loads(j.read_text())
+          fills = data["groups"][0]["layers"][1]["fill-specializations"]
+          fills[0]["value"] = {"linear-gradient": ["srgb:0.35,0.22,0.66,1.00000", "srgb:0.16,0.10,0.40,1.00000"]}
+          fills[1]["value"] = {"automatic-gradient": "srgb:0.35,0.22,0.66,1.00000"}
+          j.write_text(json.dumps(data))
+
+          c = json.loads(Path("build-system/template_minimal_development_configuration.json").read_text())
+          c.update(bundle_id="org.classicmessenger.ios", api_id=os.environ["API_ID"], api_hash=os.environ["API_HASH"], team_id="AAAAAAAAAA", is_internal_build="false", app_specific_url_scheme="classicmsg")
+          Path("classic-build.json").write_text(json.dumps(c))
+          with open(".bazelrc", "a") as f:
+              f.write("\nbuild --//Telegram:disableProvisioningProfiles\nbuild --//Telegram:disableExtensions\nbuild --features=disable_legacy_signing\nbuild --define=apple.compress_ipa=true\n")
+          print("STANDALONE DEVICE CONFIGURATION READY")
+          PY
+          xcrun swiftc -frontend -parse submodules/TelegramUI/Sources/AppDelegate.swift
+          xcrun swiftc -frontend -parse submodules/PasscodeCore/Sources/Passcode.swift
+          xcrun swiftc -frontend -parse submodules/TabBarUI/Sources/TabBarContollerNode.swift
+          xcrun swiftc -frontend -parse submodules/TabBarUI/Sources/TabBarNode.swift
+          xcrun swiftc -frontend -parse submodules/TelegramUI/Sources/SharedAccountContext.swift
+      - name: Build full ARM64 iPhone IPA
+        working-directory: upstream
+        run: |
+          python3 build-system/Make/Make.py build --configurationPath=classic-build.json --xcodeManagedCodesigning --configuration=debug_arm64 --buildNumber=10007
+      - name: Verify and encrypt IPA
+        working-directory: upstream
+        env:
+          ARCHIVE_PASSWORD: ${{ secrets.CLASSIC_ARTIFACT_PASSWORD }}
+        run: |
+          python3 - <<'PY'
+          import plistlib, zipfile
+          from pathlib import Path
+          p = Path("bazel-bin/Telegram/Telegram.ipa")
+          if not p.is_file():
+              raise SystemExit("Device IPA missing")
+          with zipfile.ZipFile(p) as z:
+              infos = [n for n in z.namelist() if n.startswith("Payload/") and n.endswith(".app/Info.plist") and n.count("/") == 2]
+              if len(infos) != 1:
+                  raise SystemExit("Expected one main application bundle")
+              info = plistlib.loads(z.read(infos[0]))
+              if info.get("CFBundleIdentifier") != "org.classicmessenger.ios":
+                  raise SystemExit("Unexpected bundle identifier")
+              if "iPhoneOS" not in info.get("CFBundleSupportedPlatforms", []) and info.get("DTPlatformName") != "iphoneos":
+                  raise SystemExit("IPA is not an iPhoneOS device build")
+              if infos[0].rsplit("/", 1)[0] + "/" + info["CFBundleExecutable"] not in z.namelist():
+                  raise SystemExit("App executable missing")
+              print("IPHONE DEVICE IPA VERIFIED")
+          PY
+          mkdir -p "$RUNNER_TEMP/classic-ipa"
+          cp bazel-bin/Telegram/Telegram.ipa "$RUNNER_TEMP/classic-ipa/ClassicMessenger-V0.7.ipa"
+          cd "$RUNNER_TEMP/classic-ipa"
+          "$CLASSIC_7Z" a -t7z -mx=1 -mhe=on -p"$ARCHIVE_PASSWORD" "$RUNNER_TEMP/ClassicMessenger-V0.7.7z" ClassicMessenger-V0.7.ipa
+          "$CLASSIC_7Z" t -p"$ARCHIVE_PASSWORD" "$RUNNER_TEMP/ClassicMessenger-V0.7.7z"
+          rm ClassicMessenger-V0.7.ipa
+          echo ENCRYPTED IPA READY
+      - name: Upload encrypted IPA only
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClassicMessenger-V0.7-encrypted
+          path: ${{ runner.temp }}/ClassicMessenger-V0.7.7z
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
