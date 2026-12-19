@@ -1,0 +1,307 @@
+name: Classic Messenger V0.8.1 IPA
+'on':
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  device-build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: xcode-27
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Validate secrets and tools
+        env:
+          API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          ARCHIVE_PASSWORD: ${{ secrets.CLASSIC_ARTIFACT_PASSWORD }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          api = os.environ.get("API_ID", "")
+          if not api.isascii() or not api.isdecimal() or not 1 <= int(api) <= 2147483647:
+              raise SystemExit("TELEGRAM_API_ID missing or invalid")
+          if not re.fullmatch(r"[a-fA-F0-9]{32}", os.environ.get("API_HASH", "")):
+              raise SystemExit("TELEGRAM_API_HASH missing or invalid")
+          if len(os.environ.get("ARCHIVE_PASSWORD", "")) < 20:
+              raise SystemExit("CLASSIC_ARTIFACT_PASSWORD missing or too short (20 chars minimum)")
+          print("CLASSIC SECRETS VALIDATED")
+          PY
+          if ! command -v 7zz >/dev/null && ! command -v 7z >/dev/null; then
+            brew install sevenzip
+          fi
+          echo "CLASSIC_7Z=$(command -v 7zz || command -v 7z)" >> "$GITHUB_ENV"
+          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          df -h
+      - name: Fetch verified Telegram 13.5 source
+        run: |
+          git init upstream
+          git -C upstream remote add origin https://github.com/xxxSRxxx/Telegram-Classic.git
+          git -C upstream fetch --depth 1 origin refs/heads/upstream-13.5-clean
+          git -C upstream checkout --detach FETCH_HEAD
+          git -C upstream log -1 --format=%H | grep -Fx c496cf9a382b17cf5504937f9a07c14764e65502
+          git -C upstream log -1 --format=%T | grep -Fx 6e716b5e232030beea5b516410098996d893691e
+          git -C upstream remote set-url origin https://github.com/TelegramMessenger/Telegram-iOS.git
+          echo ORIGINAL SOURCE VERIFIED
+      - name: Apply Classic patch and fetch dependencies
+        working-directory: upstream
+        run: |
+          git apply --check ../TelegramClassic_V0.1.patch
+          git apply ../TelegramClassic_V0.1.patch
+          git diff --check
+          git submodule update --init --recursive --depth 1 --jobs 4
+      - name: Apply V0.8 flat UI patch
+        working-directory: upstream
+        run: |
+          python3 - <<'PY_PATCH'
+          import base64, hashlib, zlib
+          from pathlib import Path
+          # This is the verified six-file Swift patch, compressed to preserve exact bytes.
+          patch = zlib.decompress(base64.b64decode("""
+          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
+          kBnknBAlhcJODk12EkFkMcqnS7mXCalkypwimZvYMynH87m+d23Vt3YFi9z3VTVHATRb6GUYQ6z9B7rtt5BOY3910uSgaSm3
+          p3J7pXP4V6MAZAB8mTvDBCqB3DcvpZz3ujTF1r0mPHvD75j3B8zdwF76YKr1VjIGaU+nlmkneWKfHTctp+xYzGMJnNin/Vds
+          d65pEvSsSdC9SZxY3V52oBJGsS/fZAR1jK5ZYauJd6snaZXF3vLok4jvrc39DG+vAOlBfrO6h6KsqiluKbshtXWHXsh4Vko/
+          e/kDCrU4JVVvszBfqLqqkcky1V7V9wg0u5d/tJ48DnwKwX2zUPHbi3PYz+CP8jU47FrwuQNsgK0bkz8LQ9IfrmboO04HKcsm
+          e7nXcrR4aTUNOuizsv8Bvuv1m1ef3pnSrQaFwvimDggyP76q894CY9gezOkHUdDQmzYjldBLekD6x4hVYO1xotmfmqIBVIyi
+          Lp6Fctqbe3WMbiqOp56fno/OHprzdxzgrG1Y9y4plq2nVqcb6mu4aknL54hrHS29xNKT9LyQ1074XcW27MpZRlOVb7/oe9yv
+          gltVrH2quKVS3bjEEpbo9DdWxep9G4KsfY8TvMhr9uU6veYn9jnt2K9C1fdUs5YWfrtZ2e+cY+mUZuliTq2l/8nGvYGqs4xL
+          b3p8dHZi2+cnk7P58dmeZxn3R9vz9OL+gNHEzo8mo+mUDNXTfFK5BsAhLxeveRL5dIdfR6Ryjlb/etDhEgyng/F4mV5ZUBu/
+          9Tp724WLsqGV+1V4AkdoPfULx/Fz1mdWu9TRhSOvse+J7InuPYxnzTcfTHcdsDuQt8eVB2mn8p0rcWnLaZwy0azvY1WYsrHA
+          wuIudGq7qh+yvptXVVJMG4JNqKq3EkQdSeso49YXL4gtku3yvQ15SeFB5LVd0ziZGy/UdB7jGWjepPucvpH9QSP/lZqD7Ien
+          HqjvY2ryMoogsxAnMLA0Np2RenHHag7yOy6CPKmMa9dFOmWpu+byZc04vK0sam0RZ1uxLE65S/3fBPWwSld+CJIc1I13EOIp
+          Fl+ZrTGZgyZk+3NY0Wxc/qJjH9erX+LDkCUOfZ91XYBsG5RdA5gyeuatbHtJ595qPu3jOlvBtrnG1oHi9O30/Eicisw+NF/T
+          KcbLk88ZmlciUc3aRpW+I/KurAdRzBKYajGbH3FtOOSq+soUeLvMK6mB6KiF4Ob2ip+tIUfH2jC2bBYDE+76oEEchhr3isEm
+          FKCW3GOvqFh80lJWDIqjChEjeTpsoU6xiO1bjRftIBVYKWxasThmnkgPP+4isUcmIeHhKvnByauCFRv4X+O1aazt8ySt3qC+
+          aC+GfFt5dcRzJj2rEfGaptROn1jVWrCUZkA5kP95dXssvy3j/85aZzo2pOpHmtyyHPuqwl/ZodZaUynawLCGkzTGOyZOeX4W
+          8u1AZ3aR9TRLWAGyKsGazTcb5nGg+RFOukcO3DUw+w0Cer48okvbnnsn7hljD3fWPXPZzsHotGd4IPeUDNUTXpm8tDFHfblY
+          uNiMce1rRIuXu7p+awOPKcmD1cU6KO7RSjx/QHQb0YjF5YYXhWnLfghjDasqjAU9dhym4trWd9+RZzz5DYJkoFTfv+4/CL81
+          7EVUrl/dG3fW1f3gzFC382sq6XaMyH/94KD5lwiOJmfiyrR6PunEWk0zCzH//8+0tjBrmtO27r0mdHpyildhxfNpJ7SpYhAI
+          YIJZHkTb9Aq3trLaqwTdUS7Q8jIaRRRZvERI1VORcpy9y3NLv/iFCUxUGbTittWFFNNCXiDH0M866FFnMTKi1ELyoZ8VLnHS
+          g2wTzao082DS22agRPjfYAKGpaihoLPAIRblshz4iCsa2dLUQhR5nhqU+qo53JExFXbS0Mmd10p49WuYm53ufcvaLMhCvnES
+          yszltf02IfdVhlrKKn8uQ6BNctr1jQm9g7gWbt+IDYfqYPWrCP8BYMNbFg==
+          """))
+          if hashlib.sha256(patch).hexdigest() != "765088150abcfec8ff6bc7880507c5bc82f16707c666fabc85591baa2abe5fe7":
+              raise SystemExit("V0.8 patch SHA256 mismatch")
+          Path("../TelegramClassic_V0.8.patch").write_bytes(patch)
+          print("V0.8 PATCH SHA256: OK")
+          PY_PATCH
+          git apply --check ../TelegramClassic_V0.8.patch
+          git apply ../TelegramClassic_V0.8.patch
+          git diff --check
+          xcrun swiftc -frontend -parse submodules/SearchBarNode/Sources/SearchBarPlaceholderNode.swift
+          xcrun swiftc -frontend -parse submodules/TelegramUI/Components/ChatListHeaderComponent/Sources/ChatListNavigationBar.swift
+          xcrun swiftc -frontend -parse submodules/TelegramUI/Components/GlassBackgroundComponent/Sources/GlassBackgroundComponent.swift
+          xcrun swiftc -frontend -parse submodules/TelegramUI/Components/NavigationBarNode/Sources/NavigationBarNode.swift
+          xcrun swiftc -frontend -parse submodules/TelegramUI/Sources/ChatController.swift
+          xcrun swiftc -frontend -parse submodules/TelegramUI/Sources/ChatControllerNode.swift
+          echo CLASSIC FLAT UI PATCH APPLIED AND SWIFT SYNTAX CHECKED
+
+      - name: Prepare standalone device build
+        working-directory: upstream
+        env:
+          API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          def edit(path, old, new):
+              p = Path(path)
+              s = p.read_text()
+              if s.count(old) != 1:
+                  raise SystemExit("Unexpected source: " + path)
+              p.write_text(s.replace(old, new))
+
+          # Standalone iOS app: use only its own sandbox and private Keychain.
+          app = "submodules/TelegramUI/Sources/AppDelegate.swift"
+          edit(app,
+              "        let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)",
+              """        let maybeAppGroupUrl: URL?
+                  do {
+                      guard var dataUrl = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("ClassicData", isDirectory: true) else {
+                          throw CocoaError(.fileNoSuchFile)
+                      }
+                      try FileManager.default.createDirectory(at: dataUrl, withIntermediateDirectories: true)
+                      var values = URLResourceValues()
+                      values.isExcludedFromBackup = true
+                      try dataUrl.setResourceValues(values)
+                      maybeAppGroupUrl = dataUrl
+                  } catch {
+                      maybeAppGroupUrl = nil
+                  }""")
+          edit(app,
+              '        let baseAppBundleId = Bundle.main.bundleIdentifier!\n        let appGroupName = "group.\\(baseAppBundleId)"\n\n        let configuration = URLSessionConfiguration.background(withIdentifier: identifier)\n        configuration.sharedContainerIdentifier = appGroupName',
+              '        let configuration = URLSessionConfiguration.background(withIdentifier: identifier)')
+          # Keep passcode and biometric access controls intact, but use the
+          # already resolved app-private keychain for all standalone records.
+          edit("submodules/PasscodeCore/Sources/Passcode.swift",
+              """    public func sharedAccessGroup() throws -> String {
+                  self.mutex.lock()
+                  defer { self.mutex.unlock() }
+                  guard let configuration = self.configuration else { throw PasscodeError.unavailable }
+                  return configuration.appGroupIdentifier
+              }""",
+              """    public func sharedAccessGroup() throws -> String {
+                  return try self.privateAccessGroup()
+              }""")
+
+          # Allow packaging without provisioning; Sideloadly signs the IPA later.
+          rules = Path("build-system/bazel-rules/rules_apple/apple/internal/ios_rules.bzl")
+          s = rules.read_text()
+          a = s.index("def _ios_application_impl(ctx):")
+          b = s.index("\ndef _ios_app_clip_impl(ctx):", a)
+          body = s[a:b]
+          old = "    if platform_prerequisites.platform.is_device:\n        processor_partials.append(\n            partials.provisioning_profile_partial("
+          if body.count(old) != 1:
+              raise SystemExit("Unexpected application provisioning rule")
+          body = body.replace(old, old.replace("is_device:", "is_device and provisioning_profile:"))
+          rules.write_text(s[:a] + body + s[b:])
+
+          # Separate app identifier and visible branding; no unsupported app extensions.
+          p = Path("Telegram/BUILD")
+          s = p.read_text()
+          a = s.index('ios_application(\n    name = "Telegram",')
+          b = s.index("\nxcodeproj(", a)
+          body = s[a:b]
+          old = '    entitlements = ":TelegramEntitlements.entitlements",\n'
+          if body.count(old) != 1:
+              raise SystemExit("Unexpected main-app entitlements")
+          body = body.replace(old, "")
+          old = '    alternate_icons = [\n        ":{}".format(name) for name in alternate_icon_folders\n    ],'
+          if body.count(old) != 1:
+              raise SystemExit("Unexpected alternate icons")
+          body = body.replace(old, "    alternate_icons = [],")
+          s = s[:a] + body + s[b:]
+          old = "<key>CFBundleDisplayName</key>\n    <string>Telegram</string>"
+          if s.count(old) != 2:
+              raise SystemExit("Unexpected display names")
+          s = s.replace(old, "<key>CFBundleDisplayName</key>\n    <string>Classic</string>")
+          a = s.index('plist_fragment(\n    name = "UrlTypesInfoPlist",')
+          b = s.index("\nofficial_apple_pay_merchants", a)
+          s = s[:a] + '''plist_fragment(
+              name = "UrlTypesInfoPlist",
+              extension = "plist",
+              template = """
+              <key>CFBundleURLTypes</key>
+              <array>
+                  <dict>
+                      <key>CFBundleTypeRole</key>
+                      <string>Viewer</string>
+                      <key>CFBundleURLName</key>
+                      <string>org.classicmessenger.ios</string>
+                      <key>CFBundleURLSchemes</key>
+                      <array><string>classicmsg</string></array>
+                  </dict>
+              </array>
+              """
+          )
+          ''' + s[b:]
+          p.write_text(s)
+
+          # Classic's own blue icon: outlined horizontal origami glider, not the Telegram logo.
+          icon = Path("Telegram/Telegram-iOS/Telegram.icon")
+          (icon / "Assets/Plane.svg").write_text('<svg width="1024px" height="1024px" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg"><path d="M260 302L787 490L260 710L354 518Z M354 518L787 490" fill="none" stroke="#ffffff" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/></svg>')
+          (icon / "Assets/Oval.svg").write_text('<svg width="1024px" height="1024px" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg"><rect fill="#000000" x="130" y="130" width="764" height="764" rx="190"/></svg>')
+          j = icon / "icon.json"
+          data = json.loads(j.read_text())
+          fills = data["groups"][0]["layers"][1]["fill-specializations"]
+          fills[0]["value"] = {"linear-gradient": ["srgb:0.12,0.39,0.82,1.00000", "srgb:0.06,0.23,0.55,1.00000"]}
+          fills[1]["value"] = {"automatic-gradient": "srgb:0.12,0.39,0.82,1.00000"}
+          j.write_text(json.dumps(data))
+
+          c = json.loads(Path("build-system/template_minimal_development_configuration.json").read_text())
+          c.update(bundle_id="org.classicmessenger.ios", api_id=os.environ["API_ID"], api_hash=os.environ["API_HASH"], team_id="AAAAAAAAAA", is_internal_build="false", app_specific_url_scheme="classicmsg")
+          Path("classic-build.json").write_text(json.dumps(c))
+          with open(".bazelrc", "a") as f:
+              f.write("\nbuild --//Telegram:disableProvisioningProfiles\nbuild --//Telegram:disableExtensions\nbuild --features=disable_legacy_signing\nbuild --define=apple.compress_ipa=true\n")
+          print("STANDALONE DEVICE CONFIGURATION READY")
+          PY
+          xcrun swiftc -frontend -parse submodules/TelegramUI/Sources/AppDelegate.swift
+          xcrun swiftc -frontend -parse submodules/PasscodeCore/Sources/Passcode.swift
+          xcrun swiftc -frontend -parse submodules/TabBarUI/Sources/TabBarContollerNode.swift
+          xcrun swiftc -frontend -parse submodules/TabBarUI/Sources/TabBarNode.swift
+          xcrun swiftc -frontend -parse submodules/TelegramUI/Sources/SharedAccountContext.swift
+      - name: Build full ARM64 iPhone IPA
+        working-directory: upstream
+        run: |
+          python3 build-system/Make/Make.py build --configurationPath=classic-build.json --xcodeManagedCodesigning --configuration=debug_arm64 --buildNumber=10009
+      - name: Verify and encrypt IPA
+        working-directory: upstream
+        env:
+          ARCHIVE_PASSWORD: ${{ secrets.CLASSIC_ARTIFACT_PASSWORD }}
+        run: |
+          python3 - <<'PY'
+          import plistlib, zipfile
+          from pathlib import Path
+          p = Path("bazel-bin/Telegram/Telegram.ipa")
+          if not p.is_file():
+              raise SystemExit("Device IPA missing")
+          with zipfile.ZipFile(p) as z:
+              infos = [n for n in z.namelist() if n.startswith("Payload/") and n.endswith(".app/Info.plist") and n.count("/") == 2]
+              if len(infos) != 1:
+                  raise SystemExit("Expected one main application bundle")
+              info = plistlib.loads(z.read(infos[0]))
+              if info.get("CFBundleIdentifier") != "org.classicmessenger.ios":
+                  raise SystemExit("Unexpected bundle identifier")
+              if "iPhoneOS" not in info.get("CFBundleSupportedPlatforms", []) and info.get("DTPlatformName") != "iphoneos":
+                  raise SystemExit("IPA is not an iPhoneOS device build")
+              if infos[0].rsplit("/", 1)[0] + "/" + info["CFBundleExecutable"] not in z.namelist():
+                  raise SystemExit("App executable missing")
+              print("IPHONE DEVICE IPA VERIFIED")
+          PY
+          mkdir -p "$RUNNER_TEMP/classic-ipa"
+          cp bazel-bin/Telegram/Telegram.ipa "$RUNNER_TEMP/classic-ipa/ClassicMessenger-V0.8.1.ipa"
+          cd "$RUNNER_TEMP/classic-ipa"
+          "$CLASSIC_7Z" a -t7z -mx=1 -mhe=on -p"$ARCHIVE_PASSWORD" "$RUNNER_TEMP/ClassicMessenger-V0.8.1.7z" ClassicMessenger-V0.8.1.ipa
+          "$CLASSIC_7Z" t -p"$ARCHIVE_PASSWORD" "$RUNNER_TEMP/ClassicMessenger-V0.8.1.7z"
+          rm ClassicMessenger-V0.8.1.ipa
+          echo ENCRYPTED IPA READY
+      - name: Upload encrypted IPA only
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClassicMessenger-V0.8.1-encrypted
+          path: ${{ runner.temp }}/ClassicMessenger-V0.8.1.7z
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
